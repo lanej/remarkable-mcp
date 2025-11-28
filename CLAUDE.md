@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 Use `just` for all common tasks:
 
 ```bash
-just build              # Build binary to bin/remarkable-mcp
+just build              # Build binary to bin/remarkable
 just test               # Run unit tests
 just test-v             # Run tests with verbose output
 just test-cover         # Run tests with coverage
@@ -23,8 +23,7 @@ Authentication and server:
 ```bash
 just auth               # Interactive authentication with reMarkable cloud
 just auth-status        # Check authentication status
-just serve              # Run MCP server
-just test-rpc           # Test MCP server with JSON-RPC
+just mcp                # Run MCP server over stdio
 ```
 
 Run a single test:
@@ -38,9 +37,9 @@ This is an MCP (Model Context Protocol) server that provides Claude access to th
 
 ### Key Components
 
-**`cmd/remarkable-mcp/main.go`** - CLI entry point with subcommands:
+**`cmd/remarkable/main.go`** - CLI entry point with subcommands:
 - `auth` - Interactive device registration flow
-- `serve` - Runs the MCP server (default when invoked by MCP clients)
+- `mcp stdio` - Runs the MCP server over stdio
 
 **`internal/remarkable/client.go`** - reMarkable cloud API client using sync v3 protocol:
 - Authentication via `webapp-prod.cloud.remarkable.engineering`

@@ -1,10 +1,9 @@
-// remarkable-mcp is an MCP server for the reMarkable tablet cloud API.
+// remarkable is an MCP server for the reMarkable tablet cloud API.
 package main
 
 import (
 	"bufio"
 	"context"
-	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,54 +19,44 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		// Default: run MCP server (for MCP client compatibility)
-		runServe(os.Args[1:])
-		return
+		printUsage()
+		os.Exit(1)
 	}
 
 	switch os.Args[1] {
 	case "auth":
 		runAuth(os.Args[2:])
-	case "serve":
-		runServe(os.Args[2:])
+	case "mcp":
+		runMCP(os.Args[2:])
 	case "help", "-h", "--help":
 		printUsage()
 	case "version", "-v", "--version":
-		fmt.Println("remarkable-mcp v0.1.0")
+		fmt.Println("remarkable v0.1.0")
 	default:
-		// Check if it's a flag for serve command
-		if strings.HasPrefix(os.Args[1], "-") {
-			runServe(os.Args[1:])
-		} else {
-			fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", os.Args[1])
-			printUsage()
-			os.Exit(1)
-		}
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", os.Args[1])
+		printUsage()
+		os.Exit(1)
 	}
 }
 
 func printUsage() {
-	fmt.Print(`remarkable-mcp - MCP server for reMarkable tablet cloud API
+	fmt.Print(`remarkable - MCP server for reMarkable tablet cloud API
 
 Usage:
-  remarkable-mcp [command] [options]
+  remarkable <command> [options]
 
 Commands:
   auth           Authenticate with reMarkable cloud (interactive)
   auth status    Check authentication status
   auth revoke    Remove stored authentication tokens
-  serve          Run the MCP server (default if no command given)
+  mcp stdio      Run MCP server over stdio
   help           Show this help message
   version        Show version
 
 Examples:
-  remarkable-mcp auth              # First-time setup
-  remarkable-mcp auth status       # Check if authenticated
-  remarkable-mcp serve             # Run MCP server
-  remarkable-mcp                   # Run MCP server (default)
-
-Options (for serve):
-  -max-response-tokens int    Maximum tokens per response (default: 4000, env: REMARKABLE_MAX_RESPONSE_TOKENS)
+  remarkable auth              # First-time setup
+  remarkable auth status       # Check if authenticated
+  remarkable mcp stdio         # Run MCP server over stdio
 `)
 }
 
@@ -141,7 +130,7 @@ func authInteractive() {
 		fmt.Println("Already authenticated!")
 		fmt.Printf("  Device ID: %s\n", status.DeviceID)
 		fmt.Printf("  Token file: %s\n", status.TokenPath)
-		fmt.Println("\nUse 'remarkable-mcp auth revoke' to remove credentials and re-authenticate.")
+		fmt.Println("\nUse 'remarkable auth revoke' to remove credentials and re-authenticate.")
 		return
 	}
 
@@ -191,7 +180,7 @@ func authInteractive() {
 	fmt.Println("\nSuccess! Device registered.")
 	fmt.Printf("  Device ID: %s\n", status.DeviceID)
 	fmt.Printf("  Token file: %s\n", status.TokenPath)
-	fmt.Println("\nYou can now run 'remarkable-mcp serve' or use with an MCP client.")
+	fmt.Println("\nYou can now run 'remarkable mcp stdio' or configure your MCP client.")
 }
 
 func authStatus() {
@@ -207,7 +196,7 @@ func authStatus() {
 
 	if !status.IsAuthenticated {
 		fmt.Println("Status: Not authenticated")
-		fmt.Println("\nRun 'remarkable-mcp auth' to authenticate.")
+		fmt.Println("\nRun 'remarkable auth' to authenticate.")
 		os.Exit(1)
 	}
 
@@ -244,10 +233,11 @@ func authRevoke() {
 	fmt.Println("Successfully logged out.")
 }
 
-func runServe(args []string) {
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	maxTokens := fs.Int("max-response-tokens", 0, "Maximum tokens per response (0 = use env var or default 4000)")
-	fs.Parse(args)
+func runMCP(args []string) {
+	if len(args) == 0 || args[0] != "stdio" {
+		fmt.Fprintln(os.Stderr, "Usage: remarkable mcp stdio")
+		os.Exit(1)
+	}
 
 	// Check authentication before starting server
 	client, err := remarkable.NewClient("")
@@ -259,7 +249,7 @@ func runServe(args []string) {
 	if !client.IsAuthenticated() {
 		fmt.Fprintln(os.Stderr, "Error: Not authenticated with reMarkable cloud.")
 		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "Run 'remarkable-mcp auth' to authenticate first.")
+		fmt.Fprintln(os.Stderr, "Run 'remarkable auth' to authenticate first.")
 		os.Exit(1)
 	}
 
@@ -267,9 +257,6 @@ func runServe(args []string) {
 	defer cancel()
 
 	cfg := server.DefaultConfig()
-	if *maxTokens > 0 {
-		cfg.MaxResponseTokens = *maxTokens
-	}
 
 	if err := server.Run(ctx, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)

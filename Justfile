@@ -1,4 +1,4 @@
-# remarkable-mcp development commands
+# remarkable development commands
 
 # Default: show available recipes
 default:
@@ -6,7 +6,7 @@ default:
 
 # Build the binary
 build:
-    go build -o bin/remarkable-mcp ./cmd/remarkable-mcp
+    go build -o bin/remarkable ./cmd/remarkable
 
 # Run tests
 test:
@@ -56,43 +56,31 @@ clean:
 
 # Authenticate with reMarkable cloud (interactive)
 auth:
-    go run ./cmd/remarkable-mcp auth
+    go run ./cmd/remarkable auth
 
 # Check authentication status
 auth-status:
-    @go run ./cmd/remarkable-mcp auth status || true
+    @go run ./cmd/remarkable auth status || true
 
 # Revoke authentication tokens
 auth-revoke:
-    go run ./cmd/remarkable-mcp auth revoke
+    go run ./cmd/remarkable auth revoke
 
 # --- Server ---
 
-# Run MCP server
-serve:
-    go run ./cmd/remarkable-mcp serve
-
-# Run MCP server with custom token limit
-serve-limit limit="8000":
-    go run ./cmd/remarkable-mcp serve -max-response-tokens {{limit}}
+# Run MCP server over stdio
+mcp:
+    go run ./cmd/remarkable mcp stdio
 
 # --- Development helpers ---
 
 # Show help
 help:
-    go run ./cmd/remarkable-mcp help
+    go run ./cmd/remarkable help
 
 # Show version
 version:
-    go run ./cmd/remarkable-mcp version
-
-# Test MCP server with JSON-RPC (list tools)
-test-rpc:
-    @printf '%s\n%s\n%s\n' \
-        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}' \
-        '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
-        '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-        | go run ./cmd/remarkable-mcp 2>/dev/null
+    go run ./cmd/remarkable version
 
 # Watch and rebuild on changes (requires watchexec)
 watch:
@@ -100,7 +88,7 @@ watch:
 
 # Install binary to GOPATH/bin
 install:
-    go install ./cmd/remarkable-mcp
+    go install ./cmd/remarkable
 
 # Show token file location
 token-path:
