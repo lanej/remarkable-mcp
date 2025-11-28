@@ -16,6 +16,18 @@ test:
 test-v:
     go test -v ./...
 
+# Run tests with coverage
+test-cover:
+    go test ./... -cover
+
+# Run acceptance tests (requires authentication)
+test-acceptance:
+    go test -tags=acceptance -v ./...
+
+# Run acceptance tests with short output
+test-acceptance-short:
+    go test -tags=acceptance ./...
+
 # Check code compiles without building
 check:
     go build ./...

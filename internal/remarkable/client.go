@@ -1,6 +1,7 @@
 package remarkable
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +26,8 @@ const (
 	AuthServerURL = "https://webapp-prod.cloud.remarkable.engineering"
 	// DiscoveryServerURL is the service discovery server.
 	DiscoveryServerURL = "https://service-manager-production-dot-remarkable-production.appspot.com"
+	// SyncServerURL is the sync v3 API server for the new sync15 protocol.
+	SyncServerURL = "https://internal.cloud.remarkable.com"
 )
 
 // TokenStore holds authentication tokens.
@@ -115,6 +119,35 @@ func (s *securitySource) BearerAuth(ctx context.Context, operationName api.Opera
 	return api.BearerAuth{Token: s.token}, nil
 }
 
+// syncRootResponse is the response from /sync/v3/root
+type syncRootResponse struct {
+	Hash          string `json:"hash"`
+	Generation    int64  `json:"generation"`
+	SchemaVersion int    `json:"schemaVersion"`
+}
+
+// syncEntry represents an entry in the sync file index
+type syncEntry struct {
+	Hash       string
+	Generation int
+	ID         uuid.UUID
+	Type       int
+	Size       int64
+}
+
+// blobMetadata is the metadata stored inside a document blob
+type blobMetadata struct {
+	VisibleName     string `json:"visibleName"`
+	Type            string `json:"type"`
+	Parent          string `json:"parent"`
+	Version         int    `json:"version"`
+	Deleted         bool   `json:"deleted"`
+	MetadataModified bool  `json:"metadatamodified"`
+	Modified        bool   `json:"modified"`
+	Synced          bool   `json:"synced"`
+	Pinned          bool   `json:"pinned"`
+}
+
 // Client provides access to the reMarkable Cloud API.
 type Client struct {
 	tokens    *TokenStore
@@ -124,6 +157,7 @@ type Client struct {
 	discoveryClient *api.Client
 	storageClient   *api.Client
 	itemsCache      []api.DocumentItem
+	httpClient      *http.Client
 }
 
 // NewClient creates a new reMarkable client.
@@ -150,6 +184,7 @@ func NewClient(tokenPath string) (*Client, error) {
 		tokenPath:       tokenPath,
 		authClient:      authClient,
 		discoveryClient: discoveryClient,
+		httpClient:      &http.Client{Timeout: 60 * time.Second},
 	}, nil
 }
 
@@ -250,6 +285,167 @@ func (c *Client) EnsureUserToken(ctx context.Context) error {
 	return nil
 }
 
+// getSyncRoot fetches the root hash from the sync v3 API.
+func (c *Client) getSyncRoot(ctx context.Context) (*syncRootResponse, error) {
+	if err := c.EnsureUserToken(ctx); err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "GET", SyncServerURL+"/sync/v3/root", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.tokens.UserToken)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sync root failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var root syncRootResponse
+	if err := json.NewDecoder(resp.Body).Decode(&root); err != nil {
+		return nil, fmt.Errorf("decode sync root: %w", err)
+	}
+
+	return &root, nil
+}
+
+// getSyncIndex fetches the file index from a hash.
+func (c *Client) getSyncIndex(ctx context.Context, hash string) ([]syncEntry, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", SyncServerURL+"/sync/v3/files/"+hash, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.tokens.UserToken)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sync index failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var entries []syncEntry
+	scanner := bufio.NewScanner(resp.Body)
+
+	// Skip schema version line
+	if !scanner.Scan() {
+		return nil, fmt.Errorf("missing schema version")
+	}
+
+	// Skip root info line (generation:parent:count:modifiedTime)
+	if !scanner.Scan() {
+		return nil, fmt.Errorf("missing root info")
+	}
+
+	// Parse entries: hash:generation:uuid:type:size
+	for scanner.Scan() {
+		line := scanner.Text()
+		parts := strings.Split(line, ":")
+		if len(parts) < 5 {
+			continue
+		}
+
+		id, err := uuid.Parse(parts[2])
+		if err != nil {
+			continue
+		}
+
+		generation, _ := strconv.Atoi(parts[1])
+		itemType, _ := strconv.Atoi(parts[3])
+		size, _ := strconv.ParseInt(parts[4], 10, 64)
+
+		entries = append(entries, syncEntry{
+			Hash:       parts[0],
+			Generation: generation,
+			ID:         id,
+			Type:       itemType,
+			Size:       size,
+		})
+	}
+
+	return entries, scanner.Err()
+}
+
+// getSyncFile fetches a file by hash.
+func (c *Client) getSyncFile(ctx context.Context, hash string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", SyncServerURL+"/sync/v3/files/"+hash, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.tokens.UserToken)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sync file failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	return io.ReadAll(resp.Body)
+}
+
+// getDocMetadata fetches just the metadata for a document by parsing its blob index.
+// This is much faster than downloading the entire blob.
+func (c *Client) getDocMetadata(ctx context.Context, blobHash, docID string) (*blobMetadata, error) {
+	// First, get the blob index to find the metadata file hash
+	blobData, err := c.getSyncFile(ctx, blobHash)
+	if err != nil {
+		return nil, fmt.Errorf("get blob index: %w", err)
+	}
+
+	// Parse blob index to find metadata file
+	// Format: schemaVersion\nrootInfo\nhash:gen:filename:type:size\n...
+	metaFileName := docID + ".metadata"
+	var metaHash string
+
+	scanner := bufio.NewScanner(bytes.NewReader(blobData))
+	// Skip schema version
+	scanner.Scan()
+	// Skip root info
+	scanner.Scan()
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		parts := strings.Split(line, ":")
+		if len(parts) >= 3 && parts[2] == metaFileName {
+			metaHash = parts[0]
+			break
+		}
+	}
+
+	if metaHash == "" {
+		return nil, fmt.Errorf("metadata file not found in blob index")
+	}
+
+	// Fetch the metadata file directly
+	metaData, err := c.getSyncFile(ctx, metaHash)
+	if err != nil {
+		return nil, fmt.Errorf("get metadata file: %w", err)
+	}
+
+	var meta blobMetadata
+	if err := json.Unmarshal(metaData, &meta); err != nil {
+		return nil, fmt.Errorf("decode metadata: %w", err)
+	}
+
+	return &meta, nil
+}
+
 // getStorageClient returns a storage client, discovering the host if needed.
 func (c *Client) getStorageClient(ctx context.Context) (*api.Client, error) {
 	if err := c.EnsureUserToken(ctx); err != nil {
@@ -314,33 +510,64 @@ func (c *Client) GetAuthStatus() AuthStatus {
 	}
 }
 
-// ListItems returns all documents and folders.
+// ListItems returns all documents and folders using the sync v3 API.
 func (c *Client) ListItems(ctx context.Context) ([]api.DocumentItem, error) {
 	if c.itemsCache != nil {
 		return c.itemsCache, nil
 	}
 
-	client, err := c.getStorageClient(ctx)
+	// Get root hash
+	root, err := c.getSyncRoot(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("get sync root: %w", err)
 	}
 
-	params := api.ListDocumentsParams{
-		WithBlob: api.NewOptBool(true),
-	}
-
-	resp, err := client.ListDocuments(ctx, params)
+	// Get file index
+	entries, err := c.getSyncIndex(ctx, root.Hash)
 	if err != nil {
-		return nil, fmt.Errorf("list documents: %w", err)
+		return nil, fmt.Errorf("get sync index: %w", err)
 	}
 
-	switch v := resp.(type) {
-	case *api.ListDocumentsOKApplicationJSON:
-		c.itemsCache = *v
-		return *v, nil
-	default:
-		return nil, fmt.Errorf("list documents failed")
+	// Convert entries to DocumentItems by fetching metadata
+	var items []api.DocumentItem
+	for _, entry := range entries {
+		// Fetch metadata (only downloads the small .metadata file, not the full blob)
+		meta, err := c.getDocMetadata(ctx, entry.Hash, entry.ID.String())
+		if err != nil {
+			// Skip items without metadata
+			continue
+		}
+
+		// Skip deleted items
+		if meta.Deleted {
+			continue
+		}
+
+		// Convert metadata type to API type
+		var itemType api.ItemType
+		if meta.Type == "CollectionType" {
+			itemType = api.ItemTypeCollectionType
+		} else {
+			itemType = api.ItemTypeDocumentType
+		}
+
+		item := api.DocumentItem{
+			ID:           entry.ID,
+			Version:      meta.Version,
+			Type:         itemType,
+			VissibleName: meta.VisibleName,
+		}
+
+		// Set parent if not root
+		if meta.Parent != "" && meta.Parent != "trash" {
+			item.Parent = api.NewOptString(meta.Parent)
+		}
+
+		items = append(items, item)
 	}
+
+	c.itemsCache = items
+	return items, nil
 }
 
 // InvalidateCache clears the items cache.
