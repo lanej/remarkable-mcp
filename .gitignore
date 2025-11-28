@@ -1,0 +1,2 @@
+# Negate global gitignore for speckit
+!.specify/
