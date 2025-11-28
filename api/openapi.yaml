@@ -1,0 +1,521 @@
+openapi: 3.1.0
+info:
+  title: reMarkable Cloud API
+  description: |
+    Unofficial OpenAPI specification for the reMarkable tablet cloud sync service.
+
+    This specification is reverse-engineered from community documentation and implementations.
+    Use at your own risk - this is not affiliated with reMarkable AS.
+
+    ## Authentication Flow
+    1. Generate a one-time code at https://my.remarkable.com/connect/desktop
+    2. Register device using the code to get a device token
+    3. Exchange device token for a user token
+    4. Use user token for all API requests (expires ~24h)
+
+    ## References
+    - [akeil.de API Documentation](https://akeil.de/posts/remarkable-cloud-api/)
+    - [splitbrain/ReMarkableAPI](https://github.com/splitbrain/ReMarkableAPI)
+    - [juruen/rmapi](https://github.com/juruen/rmapi)
+  version: 2.0.0
+  license:
+    name: MIT
+
+servers:
+  - url: https://webapp-prod.cloud.remarkable.engineering
+    description: Authentication server (NOTE: my.remarkable.com is now a Vercel frontend)
+  - url: https://document-storage-production-dot-remarkable-production.appspot.com
+    description: Storage API server (may vary - use service discovery)
+  - url: https://service-manager-production-dot-remarkable-production.appspot.com
+    description: Service discovery server
+
+tags:
+  - name: auth
+    description: Authentication and token management
+  - name: discovery
+    description: Service discovery endpoints
+  - name: storage
+    description: Document storage operations
+
+paths:
+  /token/json/2/device/new:
+    post:
+      operationId: registerDevice
+      summary: Register a new device
+      description: |
+        Register a new device using a one-time code from my.remarkable.com.
+        Returns a device token that can be used to obtain user tokens.
+      tags:
+        - auth
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceRegistrationRequest'
+      responses:
+        '200':
+          description: Device registered successfully
+          content:
+            text/plain:
+              schema:
+                type: string
+                description: JWT device token
+        '400':
+          description: Invalid or expired code
+        '401':
+          description: Registration failed
+
+  /token/json/2/user/new:
+    post:
+      operationId: refreshUserToken
+      summary: Get or refresh user token
+      description: |
+        Exchange a device token for a user token.
+        User tokens expire after approximately 24 hours.
+      tags:
+        - auth
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: User token generated
+          content:
+            text/plain:
+              schema:
+                type: string
+                description: JWT user token
+        '401':
+          description: Invalid device token
+
+  /service/json/1/document-storage:
+    get:
+      operationId: discoverStorageService
+      summary: Discover storage service host
+      description: Get the current storage API host URL
+      tags:
+        - discovery
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: environment
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [production]
+        - name: group
+          in: query
+          required: false
+          schema:
+            type: string
+            default: "auth0|0"
+        - name: apiVer
+          in: query
+          required: true
+          schema:
+            type: integer
+            enum: [2]
+      responses:
+        '200':
+          description: Service discovery response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceDiscoveryResponse'
+
+  /service/json/1/notifications:
+    get:
+      operationId: discoverNotificationsService
+      summary: Discover notifications service host
+      description: Get the current notifications WebSocket host URL
+      tags:
+        - discovery
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: environment
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [production]
+        - name: group
+          in: query
+          required: false
+          schema:
+            type: string
+            default: "auth0|0"
+        - name: apiVer
+          in: query
+          required: true
+          schema:
+            type: integer
+            enum: [1]
+      responses:
+        '200':
+          description: Service discovery response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceDiscoveryResponse'
+
+  /document-storage/json/2/docs:
+    get:
+      operationId: listDocuments
+      summary: List all documents and folders
+      description: |
+        Retrieve metadata for all documents and folders.
+        Optionally filter by document ID or include blob URLs.
+      tags:
+        - storage
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: doc
+          in: query
+          required: false
+          description: Filter by specific document UUID
+          schema:
+            type: string
+            format: uuid
+        - name: withBlob
+          in: query
+          required: false
+          description: Include downloadable blob URLs
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: List of documents and folders
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DocumentItem'
+        '401':
+          description: Unauthorized
+
+  /document-storage/json/2/upload/request:
+    put:
+      operationId: requestUpload
+      summary: Request upload URLs
+      description: |
+        Request pre-signed URLs for uploading document content.
+        Returns URLs for uploading the document ZIP archive.
+      tags:
+        - storage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/UploadRequest'
+      responses:
+        '200':
+          description: Upload URLs generated
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UploadResponse'
+        '401':
+          description: Unauthorized
+
+  /document-storage/json/2/upload/update-status:
+    put:
+      operationId: updateMetadata
+      summary: Update document metadata
+      description: |
+        Update metadata for one or more documents.
+        Used for renaming, moving, bookmarking, and finalizing uploads.
+      tags:
+        - storage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/MetadataUpdate'
+      responses:
+        '200':
+          description: Metadata updated
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/UpdateResponse'
+        '401':
+          description: Unauthorized
+
+  /document-storage/json/2/delete:
+    put:
+      operationId: deleteDocuments
+      summary: Delete documents or folders
+      description: Permanently delete one or more documents or folders
+      tags:
+        - storage
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                $ref: '#/components/schemas/DeleteRequest'
+      responses:
+        '200':
+          description: Documents deleted
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeleteResponse'
+        '401':
+          description: Unauthorized
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Device token or user token depending on endpoint
+
+  schemas:
+    DeviceRegistrationRequest:
+      type: object
+      required:
+        - code
+        - deviceDesc
+        - deviceID
+      properties:
+        code:
+          type: string
+          minLength: 8
+          maxLength: 8
+          pattern: '^[a-z]{8}$'
+          description: 8-character alphanumeric one-time code
+          example: "abcdefgh"
+        deviceDesc:
+          type: string
+          enum:
+            - desktop-windows
+            - desktop-macos
+            - desktop-linux
+            - mobile-android
+            - mobile-ios
+            - browser-chrome
+            - remarkable
+          description: Type of device being registered
+          example: "desktop-linux"
+        deviceID:
+          type: string
+          format: uuid
+          description: Unique device identifier (UUID v4)
+          example: "550e8400-e29b-41d4-a716-446655440000"
+
+    ServiceDiscoveryResponse:
+      type: object
+      required:
+        - Status
+        - Host
+      properties:
+        Status:
+          type: string
+          enum: [OK]
+        Host:
+          type: string
+          description: Hostname for the service (without https://)
+          example: "document-storage-production-dot-remarkable-production.appspot.com"
+
+    DocumentItem:
+      type: object
+      required:
+        - ID
+        - Version
+        - Type
+        - VissibleName
+      properties:
+        ID:
+          type: string
+          format: uuid
+          description: Unique document identifier
+        Version:
+          type: integer
+          minimum: 1
+          description: Document version number (increments on each update)
+        Message:
+          type: string
+          description: Status message (usually empty on success)
+        Success:
+          type: boolean
+          default: true
+          description: Whether the operation was successful
+        BlobURLGet:
+          type: string
+          format: uri
+          description: Pre-signed URL for downloading document content
+        BlobURLGetExpires:
+          type: string
+          format: date-time
+          description: Expiration time for the download URL
+        BlobURLPut:
+          type: string
+          format: uri
+          description: Pre-signed URL for uploading document content
+        ModifiedClient:
+          type: string
+          format: date-time
+          description: Last modification timestamp from client
+        Type:
+          $ref: '#/components/schemas/ItemType'
+        VissibleName:
+          type: string
+          description: Display name of the document or folder (note API typo)
+          example: "My Notebook"
+        CurrentPage:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Current page number (for documents)
+        Bookmarked:
+          type: boolean
+          default: false
+          description: Whether the item is bookmarked/starred
+        Parent:
+          type: string
+          description: |
+            Parent folder ID. Empty string for root, "trash" for deleted items.
+          example: ""
+
+    ItemType:
+      type: string
+      enum:
+        - DocumentType
+        - CollectionType
+      description: |
+        Type of item:
+        - DocumentType: A document (notebook, PDF, ePub)
+        - CollectionType: A folder/collection
+
+    UploadRequest:
+      type: object
+      required:
+        - ID
+        - Type
+        - Version
+      properties:
+        ID:
+          type: string
+          format: uuid
+          description: Document ID (generate new UUID for new documents)
+        Type:
+          $ref: '#/components/schemas/ItemType'
+        Version:
+          type: integer
+          minimum: 1
+          description: Document version (1 for new documents)
+
+    UploadResponse:
+      type: object
+      properties:
+        ID:
+          type: string
+          format: uuid
+        Version:
+          type: integer
+        Message:
+          type: string
+        Success:
+          type: boolean
+        BlobURLPut:
+          type: string
+          format: uri
+          description: Pre-signed URL for uploading content
+        BlobURLPutExpires:
+          type: string
+          format: date-time
+
+    MetadataUpdate:
+      type: object
+      required:
+        - ID
+        - Version
+        - ModifiedClient
+      properties:
+        ID:
+          type: string
+          format: uuid
+        Version:
+          type: integer
+          minimum: 1
+          description: New version number (should be incremented)
+        Type:
+          $ref: '#/components/schemas/ItemType'
+        VissibleName:
+          type: string
+          description: New display name
+        Parent:
+          type: string
+          description: New parent folder ID (empty for root, "trash" to delete)
+        Bookmarked:
+          type: boolean
+        ModifiedClient:
+          type: string
+          format: date-time
+          description: Modification timestamp (ISO 8601)
+
+    UpdateResponse:
+      type: object
+      properties:
+        ID:
+          type: string
+          format: uuid
+        Version:
+          type: integer
+        Message:
+          type: string
+        Success:
+          type: boolean
+
+    DeleteRequest:
+      type: object
+      required:
+        - ID
+        - Version
+      properties:
+        ID:
+          type: string
+          format: uuid
+        Version:
+          type: integer
+          description: Current document version
+
+    DeleteResponse:
+      type: object
+      properties:
+        ID:
+          type: string
+          format: uuid
+        Version:
+          type: integer
+        Message:
+          type: string
+        Success:
+          type: boolean
